@@ -148,7 +148,7 @@ receive_response_cb (FpiUsbTransfer *transfer,
   /* FT9366 returns the status as one raw byte. The normal capture path
    * returns the image directly; neither response is a framed command packet.
    */
-  if (transfer->actual_length != 1)
+  if (transfer->actual_length < 1)
     {
       g_warning ("c6d5: invalid status read for command 0x%02x (%zd bytes)",
                  self->last_command, transfer->actual_length);
@@ -221,7 +221,7 @@ receive_response (FpDevice *device)
   FpiUsbTransfer *transfer = fpi_usb_transfer_new (device);
 
   transfer->ssm = self->ssm;
-  fpi_usb_transfer_fill_bulk (transfer, FT_EP_IN, 1);
+  fpi_usb_transfer_fill_bulk (transfer, FT_EP_IN, sizeof (self->response));
   fpi_usb_transfer_submit (transfer, FT_CMD_TIMEOUT,
                            fpi_device_get_cancellable (device),
                            receive_response_cb, NULL);
@@ -231,7 +231,7 @@ static gboolean
 response_has_status (FpiDeviceFocaltechC6d5 *self,
                      guint8                 status)
 {
-  return self->response_len == 1 && self->response[0] == status;
+  return self->response_len >= 1 && self->response[0] == status;
 }
 
 static void
@@ -399,7 +399,7 @@ scan_run_state (FpiSsm   *ssm,
           self->finger_present = TRUE;
           fpi_ssm_next_state (ssm);
         }
-      else if (self->response_len == 1)
+      else if (self->response_len >= 1)
         {
           fpi_ssm_jump_to_state (ssm, SCAN_WAIT_DELAY);
         }
@@ -445,7 +445,7 @@ scan_run_state (FpiSsm   *ssm,
     case SCAN_WAIT_LIFT_CHECK:
       if (response_has_status (self, FT_STATUS_PRESENT))
         fpi_ssm_jump_to_state (ssm, SCAN_WAIT_LIFT_DELAY);
-      else if (self->response_len == 1)
+      else if (self->response_len >= 1)
         {
           self->finger_present = FALSE;
           fpi_device_report_finger_status_changes (device,
@@ -475,6 +475,7 @@ scan_complete (FpiSsm   *ssm,
   self->ssm = NULL;
   if (error)
     {
+      g_clear_object (&self->print);
       if (self->verifying)
         fpi_device_verify_complete (device, error);
       else
@@ -509,6 +510,7 @@ scan_complete (FpiSsm   *ssm,
     {
       gboolean match = ft9366_engine_verify (self->verify_template,
                                                self->verify_template_len);
+      g_clear_object (&self->print);
       fpi_device_verify_report (device,
                                 match ? FPI_MATCH_SUCCESS : FPI_MATCH_FAIL,
                                 NULL, NULL);
@@ -546,6 +548,7 @@ scan_complete (FpiSsm   *ssm,
     if (ft9366_engine_enroll_commit (&template_blob, &template_len) != 0 ||
         !template_blob || template_len == 0)
       {
+        g_clear_object (&self->print);
         fpi_device_enroll_complete (device, NULL,
           fpi_device_error_new_msg (FP_DEVICE_ERROR_GENERAL,
                                     "FocalTech enrollment commit failed"));
@@ -562,7 +565,7 @@ scan_complete (FpiSsm   *ssm,
                   "description", "FocalTech FT9366 fingerprint",
                   NULL);
     free (template_blob);
-    fpi_device_enroll_complete (device, g_object_ref (self->print), NULL);
+    fpi_device_enroll_complete (device, g_steal_pointer (&self->print), NULL);
   }
 }
 
@@ -609,8 +612,11 @@ focaltech_c6d5_open (FpDevice *device)
 static void
 focaltech_c6d5_close (FpDevice *device)
 {
+  FpiDeviceFocaltechC6d5 *self = FPI_DEVICE_FOCALTECH_C6D5 (device);
   GError *error = NULL;
 
+  g_clear_object (&self->print);
+  g_clear_pointer (&self->verify_template, g_free);
   g_usb_device_release_interface (fpi_device_get_usb_device (device),
                                   0, 0, &error);
   fpi_device_close_complete (device, error);
@@ -644,6 +650,7 @@ static void
 focaltech_c6d5_enroll (FpDevice *device)
 {
   FpiDeviceFocaltechC6d5 *self = FPI_DEVICE_FOCALTECH_C6D5 (device);
+  FpPrint *print = NULL;
 
   if (!self->engine_ready)
     {
@@ -656,7 +663,9 @@ focaltech_c6d5_enroll (FpDevice *device)
   self->verifying = FALSE;
   self->enroll_done = 0;
   g_clear_object (&self->print);
-  fpi_device_get_enroll_data (device, &self->print);
+  fpi_device_get_enroll_data (device, &print);
+  if (print)
+    self->print = g_object_ref (print);
   ft9366_engine_enroll_begin ();
   start_scan (device);
 }
@@ -665,6 +674,7 @@ static void
 focaltech_c6d5_verify (FpDevice *device)
 {
   FpiDeviceFocaltechC6d5 *self = FPI_DEVICE_FOCALTECH_C6D5 (device);
+  FpPrint *print = NULL;
 
   if (!self->engine_ready)
     {
@@ -675,13 +685,16 @@ focaltech_c6d5_verify (FpDevice *device)
     }
 
   g_clear_object (&self->print);
-  fpi_device_get_verify_data (device, &self->print);
+  fpi_device_get_verify_data (device, &print);
+  if (print)
+    self->print = g_object_ref (print);
   g_clear_pointer (&self->verify_template, g_free);
   self->verify_template_len = 0;
   if (!load_template (self->print,
                       &self->verify_template,
                       &self->verify_template_len))
     {
+      g_clear_object (&self->print);
       fpi_device_verify_complete (device,
         fpi_device_error_new_msg (FP_DEVICE_ERROR_DATA_INVALID,
                                   "Stored FocalTech template is invalid"));
@@ -711,6 +724,8 @@ fpi_device_focaltech_c6d5_init (FpiDeviceFocaltechC6d5 *self)
 {
   self->raw_image = g_malloc (FT_RAW_IMAGE_SIZE);
   self->image = g_malloc (FT_IMAGE_PIXELS);
+  self->print = NULL;
+  self->verify_template = NULL;
 }
 
 static void
