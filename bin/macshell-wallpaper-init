@@ -12,7 +12,9 @@ fi
 # 2. Static wallpaper
 p=$(jq -r '.wallpaperPath // empty' "$HOME/.config/macdock/settings.json" 2>/dev/null)
 [ -f "$p" ] || p=$(jq -r '.wallpaperPath // empty' "$HOME/.config/macbar/settings.json" 2>/dev/null)
+[ -f "$p" ] || p=$(jq -r '.wpRestorePath // empty' "$HOME/.config/macbar/settings.json" 2>/dev/null)
+[ -f "$p" ] || p="$HOME/Pictures/Wallpapers/chaewon-le-sserafim-unforgiven-dewy-sage-2k-wallpaper-uhdpaper.com-408@1@k.jpg"
+[ -f "$p" ] || p="$HOME/Pictures/Wallpapers/karina-aespa-photo-2k-wallpaper-uhdpaper.com-10@5@t.jpg"
 [ -f "$p" ] || p="$HOME/Pictures/Wallpapers/pham ngoc han.jpg"
-[ -f "$p" ] || p="$HOME/Downloads/wallpaper.png"
 
 exec swaybg -i "$p" -m fill

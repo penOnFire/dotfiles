@@ -4250,8 +4250,12 @@ Scope {
         '  if hyprctl hyprpaper wallpaper ",$p" >/dev/null 2>&1 || { hyprctl hyprpaper preload "$p" >/dev/null 2>&1; hyprctl hyprpaper wallpaper ",$p" >/dev/null 2>&1; }; then echo "applied with: hyprpaper"; exit 0; fi',
         'fi',
         'if pgrep -f noctalia-shell >/dev/null 2>&1 && qs -c noctalia-shell ipc call wallpaper set "$p" "" >/dev/null 2>&1; then echo "applied with: noctalia-shell (qs ipc)"; exit 0; fi',
-        'if pgrep -f "swaybg.*$p" >/dev/null 2>&1; then exit 0; fi',
-        'if pgrep -x swaybg >/dev/null 2>&1; then pkill -x swaybg; setsid swaybg -i "$p" -m fill >/dev/null 2>&1 & echo "applied with: swaybg"; exit 0; fi',
+        'swaybg_pid=$(pgrep -x swaybg)',
+        'if [ -n "$swaybg_pid" ]; then',
+        '  if tr "\\0" " " < "/proc/$swaybg_pid/cmdline" 2>/dev/null | grep -Fq -- "$p"; then exit 0; fi',
+        '  pkill -x swaybg',
+        '  for i in 1 2 3 4 5; do pgrep -x swaybg >/dev/null 2>&1 || break; sleep 0.05; done',
+        'fi',
         'if command -v swaybg >/dev/null 2>&1; then setsid swaybg -i "$p" -m fill >/dev/null 2>&1 & echo "applied with: swaybg"; exit 0; fi',
         'echo "no wallpaper daemon accepted the image (tried awww, swww, noctalia, hyprpaper, noctalia-shell, swaybg)" >&2',
         'notify-send "Wallpaper" "Could not set it: install awww (and start awww-daemon), or set wallpaperCmd in settings.json." 2>/dev/null',
@@ -4274,8 +4278,9 @@ Scope {
         try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = p; } catch (e) {}
         if (p === root.wpAppliedPair) return;                         // already on screen
         root.wpAppliedPair = p;
-        wpApplyProc.command = ["sh", "-c", root.awwwScript, "sh", p];  // the real desktop wallpaper, through awww
-        wpApplyProc.running = true;
+        Quickshell.execDetached(["sh", "-c", root.awwwScript, "sh", p]);
+        wallpaperSampleForce = true;
+        wallpaperColorTimer.restart();
     }
     onWallpaperAppearanceChanged: wpApplyAppearance()
     onDarkModeChanged: if (wallpaperAppearance === "auto") wpApplyAppearance()
@@ -4296,8 +4301,7 @@ Scope {
         // animated wallpapers go through macshell-setwall.sh (mpvpaper for videos); pictures are always set with awww below
         if (root.wpIsVideo(path)) {
             root.wallpaperVideo = path;
-            setwallProc.command = [root.setwallScript, path];
-            setwallProc.running = true;
+            Quickshell.execDetached([root.setwallScript, path]);
             return;
         }
         root.wallpaperVideo = "";
@@ -4306,16 +4310,16 @@ Scope {
         try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = path; } catch (e) {}
         var cmd = (root.wallpaperCmd || "").trim();
         var script = cmd !== "" ? root.stopVideoScript + "\n" + cmd.split("{}").join('"$1"') : root.awwwScript;
-        wpApplyProc.command = ["sh", "-c", script, "sh", path];
-        wpApplyProc.running = true;
+        Quickshell.execDetached(["sh", "-c", script, "sh", path]);
+        wallpaperSampleForce = true;
+        wallpaperColorTimer.restart();
     }
     // Wallpaper that survives a reboot: awww / mpvpaper start empty at login, so the shell puts the last choice back.
     // A picture is skipped when awww already shows it; light/dark pairs are handled by wpApplyAppearance.
     function wpRestore() {
         if (wpHasPair) return;
         if (wallpaperVideo !== "") {
-            setwallProc.command = ["sh", "-c", '[ -x "$1" ] && exec "$1" "$2"', "sh", setwallScript, wallpaperVideo];
-            setwallProc.running = true;
+            Quickshell.execDetached(["sh", "-c", '[ -x "$1" ] && [ -f "$2" ] && exec "$1" "$2"', "sh", setwallScript, wallpaperVideo]);
             return;
         }
         var p = wpRestorePath;
@@ -4323,8 +4327,9 @@ Scope {
         var cmd = (wallpaperCmd || "").trim();
         var script = cmd !== "" ? '[ -f "$1" ] || exit 0\n' + root.stopVideoScript + "\n" + cmd.split("{}").join('"$1"')
                                 : '[ -f "$1" ] || exit 0\nif command -v awww >/dev/null 2>&1 && awww query 2>/dev/null | grep -qF -- "$1"; then exit 0; fi\n' + root.awwwScript;
-        wpApplyProc.command = ["sh", "-c", script, "sh", p];
-        wpApplyProc.running = true;
+        Quickshell.execDetached(["sh", "-c", script, "sh", p]);
+        wallpaperSampleForce = true;
+        wallpaperColorTimer.restart();
     }
     Timer { interval: 250; running: true; onTriggered: root.wpRestore() }
     Process {
