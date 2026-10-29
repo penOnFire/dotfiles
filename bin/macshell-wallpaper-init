@@ -1,10 +1,15 @@
 #!/bin/sh
 # Immediate wallpaper initialization at Hyprland startup
-v="$HOME/.config/macshell/wallpaper-video"
-if [ -f "$v" ] && [ -s "$v" ]; then
-    exec "$HOME/.config/hypr-macshell/scripts/macshell-setwall.sh" --restore
+
+# 1. Check for animated video wallpaper
+v=$(cat "$HOME/.config/macshell/wallpaper-video" 2>/dev/null)
+[ -f "$v" ] || v=$(jq -r '.wallpaperVideo // empty' "$HOME/.config/macbar/settings.json" 2>/dev/null)
+
+if [ -f "$v" ]; then
+    exec "$HOME/.config/hypr-macshell/scripts/macshell-setwall.sh" "$v"
 fi
 
+# 2. Static wallpaper
 p=$(jq -r '.wallpaperPath // empty' "$HOME/.config/macdock/settings.json" 2>/dev/null)
 [ -f "$p" ] || p=$(jq -r '.wallpaperPath // empty' "$HOME/.config/macbar/settings.json" 2>/dev/null)
 [ -f "$p" ] || p="$HOME/Pictures/Wallpapers/pham ngoc han.jpg"
