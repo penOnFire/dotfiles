@@ -1,366 +1,160 @@
 #!/usr/bin/env python3
-"""
-test-fingerprint - Standalone fingerprint diagnostic and testing tool
-Allows testing scanning, verification, and enrollment of FocalTech sensor (2808:c6d5).
-"""
-
-import sys
-import os
-import signal
-import time
-import pwd
+"""test-fingerprint: status | enroll [finger] | verify | list | delete   (talks to fprintd over D-Bus)"""
+import os, pwd, signal, sys
 
 try:
-    import dbus
-    import dbus.mainloop.glib
+    import dbus, dbus.mainloop.glib
     from gi.repository import GLib
 except ImportError as e:
-    print(f"\033[91m[-] Missing required Python libraries: {e}\033[0m")
-    print("    Install them with: sudo apt install python3-dbus python3-gi")
-    sys.exit(1)
+    sys.exit(f"missing python module ({e}); sudo apt install python3-dbus python3-gi")
 
-# ANSI Colors
-BOLD = "\033[1m"
-GREEN = "\033[92m"
-RED = "\033[91m"
-YELLOW = "\033[93m"
-CYAN = "\033[96m"
-MAGENTA = "\033[95m"
-DIM = "\033[2m"
-RESET = "\033[0m"
+BUS, MGR, DEV_IF = "net.reactivated.Fprint", "/net/reactivated/Fprint/Manager", "net.reactivated.Fprint.Device"
+USER = pwd.getpwuid(os.getuid()).pw_name
+IDLE_HINT_S = 20  # no sensor event for this long -> print a hint (that is the "sensor never reacts" case)
 
-class FingerprintTester:
-    def __init__(self):
-        dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
-        self.loop = GLib.MainLoop()
-        self.username = pwd.getpwuid(os.getuid()).pw_name
-        self.claimed = False
-        self.device = None
-        self.dev_obj = None
-        self.rearm_timer = None
-        self.is_scanning = False
-        self.is_enrolling = False
-        self.enroll_total_stages = 0
+G, R, Y, C, B, X = ("\033[%sm" % n if sys.stdout.isatty() else "" for n in (92, 91, 93, 96, 1, 0))
+say = lambda s: print(s, flush=True)
 
-        signal.signal(signal.SIGINT, self.cleanup)
-        signal.signal(signal.SIGTERM, self.cleanup)
 
-        self._connect_dbus()
+def connect():
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    try:
+        path = dbus.Interface(bus.get_object(BUS, MGR), BUS + ".Manager").GetDefaultDevice()
+    except dbus.DBusException as e:
+        sys.exit(f"{R}no fingerprint device via fprintd: {e.get_dbus_name()}{X}")
+    obj = bus.get_object(BUS, path)
+    return bus, obj, dbus.Interface(obj, DEV_IF), dbus.Interface(obj, "org.freedesktop.DBus.Properties")
 
-    def _connect_dbus(self):
-        try:
-            self.bus = dbus.SystemBus()
-            fprint_obj = self.bus.get_object("net.reactivated.Fprint", "/net/reactivated/Fprint/Manager")
-            fprint_mgr = dbus.Interface(fprint_obj, "net.reactivated.Fprint.Manager")
-            self.dev_path = fprint_mgr.GetDefaultDevice()
-            self.dev_obj = self.bus.get_object("net.reactivated.Fprint", self.dev_path)
-            self.device = dbus.Interface(self.dev_obj, "net.reactivated.Fprint.Device")
-            self.props = dbus.Interface(self.dev_obj, "org.freedesktop.DBus.Properties")
-        except dbus.DBusException as e:
-            print(f"{RED}[-] Error connecting to fprintd: {e.get_dbus_name()}{RESET}")
-            print("    Make sure fprintd service is active: sudo systemctl restart fprintd")
-            sys.exit(1)
 
-    def get_device_info(self):
-        try:
-            name = self.props.Get("net.reactivated.Fprint.Device", "name")
-            scan_type = self.props.Get("net.reactivated.Fprint.Device", "scan-type")
-            stages = self.props.Get("net.reactivated.Fprint.Device", "num-enroll-stages")
-            return {
-                "name": str(name),
-                "scan_type": str(scan_type),
-                "num_stages": int(stages),
-                "path": str(self.dev_path)
-            }
-        except Exception:
-            return {"name": "FocalTech Fingerprint Sensor", "scan_type": "press", "num_stages": 10, "path": str(self.dev_path)}
+def fingers(dev):
+    try:
+        return [str(f) for f in dev.ListEnrolledFingers(USER)]
+    except dbus.DBusException:  # NoEnrolledPrints
+        return []
 
-    def list_fingers(self):
-        try:
-            fingers = self.device.ListEnrolledFingers(self.username)
-            return [str(f) for f in fingers]
-        except dbus.DBusException as e:
-            if "NoEnrolledPrints" in str(e):
-                return []
-            return []
 
-    def claim(self):
-        if self.claimed:
-            return True
-        for attempt in range(3):
+def session(bus, obj, dev, start, stop, on_status):
+    """Claim, run `start` until `on_status` returns True (or Ctrl+C), always release. Returns exit code."""
+    loop, state = GLib.MainLoop(), {"code": 1, "last": GLib.get_monotonic_time()}
+
+    def finish(code):
+        state["code"] = code
+        loop.quit()
+
+    def status(result, done):
+        state["last"] = GLib.get_monotonic_time()
+        code = on_status(str(result), bool(done))
+        if code is not None:
+            finish(code)
+
+    def watchdog():
+        if (GLib.get_monotonic_time() - state["last"]) / 1e6 >= IDLE_HINT_S:
+            say(f"{Y}[!] {IDLE_HINT_S}s with no sensor event. Touch the sensor; if still nothing, the driver gets no "
+                f"touch interrupt: sudo systemctl restart fprintd, or power off fully and retry.{X}")
+            state["last"] = GLib.get_monotonic_time()
+        return True
+
+    def owner_changed(name, old, new):
+        if name == BUS and not new:
+            say(f"{R}[-] fprintd exited mid-session (check: sudo journalctl -u fprintd -b){X}")
+            finish(2)
+
+    try:
+        dev.Claim(USER)
+    except dbus.DBusException as e:
+        sys.exit(f"{R}claim failed: {e.get_dbus_name()} (close the lock screen / other fprintd users){X}")
+    obj.connect_to_signal(start[1], status, dbus_interface=DEV_IF)
+    bus.add_signal_receiver(owner_changed, "NameOwnerChanged", "org.freedesktop.DBus")
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, sig, lambda: finish(130) or False)
+    try:
+        start[0]()
+        GLib.timeout_add_seconds(5, watchdog)
+        loop.run()
+    except dbus.DBusException as e:
+        say(f"{R}[-] {e.get_dbus_name()}: {e.get_dbus_message()}{X}")
+    finally:
+        for fn in (stop, dev.Release):
             try:
-                self.device.Claim(self.username)
-                self.claimed = True
-                return True
-            except dbus.DBusException as e:
-                if "AlreadyInUse" in str(e):
-                    time.sleep(0.2)
-                    continue
-                print(f"{RED}[-] Failed to claim device: {e.get_dbus_name()}{RESET}")
-                return False
-        print(f"{RED}[-] Device is currently claimed by another process. Ensure lockscreen is closed.{RESET}")
-        return False
-
-    def release(self):
-        if self.device and self.claimed:
-            try:
-                self.device.Release()
+                fn()
             except Exception:
                 pass
-            self.claimed = False
+    return state["code"]
 
-    def cleanup(self, *args):
-        if self.rearm_timer:
-            try:
-                GLib.source_remove(self.rearm_timer)
-            except Exception:
-                pass
-            self.rearm_timer = None
-        if self.device and self.claimed:
-            if self.is_scanning:
-                try:
-                    self.device.VerifyStop()
-                except Exception:
-                    pass
-                self.is_scanning = False
-            if self.is_enrolling:
-                try:
-                    self.device.EnrollStop()
-                except Exception:
-                    pass
-                self.is_enrolling = False
-            self.release()
-        if self.loop and self.loop.is_running():
-            self.loop.quit()
-        return False
 
-    # ── Interactive Scan Mode ──
-    def run_scanner(self):
-        info = self.get_device_info()
-        fingers = self.list_fingers()
+def cmd_status(bus, obj, dev, props):
+    p = lambda k: props.Get(DEV_IF, k)
+    say(f"{B}device{X}   {p('name')} ({p('scan-type')}, {p('num-enroll-stages')} stages)")
+    say(f"{B}user{X}     {USER}")
+    f = fingers(dev)
+    say(f"{B}enrolled{X} {G + ', '.join(f) + X if f else Y + 'none: run test-fingerprint enroll' + X}")
+    return 0
 
-        print(f"{BOLD}{CYAN}=================================================================={RESET}")
-        print(f"{BOLD}{CYAN}            FocalTech Fingerprint Sensor Test Tool               {RESET}")
-        print(f"{BOLD}{CYAN}=================================================================={RESET}")
-        print(f" {BOLD}Device:{RESET}      {info['name']} ({info['scan_type']})")
-        print(f" {BOLD}User:{RESET}        {self.username}")
-        if fingers:
-            print(f" {BOLD}Enrolled:{RESET}    {GREEN}{', '.join(fingers)}{RESET}")
-        else:
-            print(f" {BOLD}Enrolled:{RESET}    {YELLOW}No fingerprints enrolled yet!{RESET}")
-            print(f"              Run {BOLD}test-fingerprint enroll{RESET} first.")
-            return
 
-        print(f"{CYAN}------------------------------------------------------------------{RESET}")
-        print(f" {BOLD}Instructions:{RESET}")
-        print(f"  • Rest your finger flat on the sensor pad (power button).")
-        print(f"  • Keep it steady for 1 second until the result appears.")
-        print(f"  • Press {BOLD}Ctrl+C{RESET} to exit anytime.")
-        print(f"{CYAN}------------------------------------------------------------------{RESET}\n")
+def cmd_enroll(bus, obj, dev, props):
+    finger = sys.argv[2] if len(sys.argv) > 2 else "right-index-finger"
+    total = int(props.Get(DEV_IF, "num-enroll-stages")) or 10
+    n = [0]
+    hints = {"enroll-retry-scan": "retry: press again", "enroll-swipe-too-short": "hold longer",
+             "enroll-finger-not-centered": "center your finger", "enroll-remove-and-retry": "lift and retry",
+             "enroll-data-full": "storage full", "enroll-unknown-error": "driver error"}
 
-        if not self.claim():
-            return
-
-        # Setup callbacks
-        self.dev_obj.connect_to_signal("VerifyStatus", self._on_verify_status, dbus_interface="net.reactivated.Fprint.Device")
-        self.dev_obj.connect_to_signal("VerifyFingerSelected", self._on_finger_selected, dbus_interface="net.reactivated.Fprint.Device")
-        self.dev_obj.connect_to_signal("PropertiesChanged", self._on_props_changed, dbus_interface="org.freedesktop.DBus.Properties")
-
-        self._start_verify()
-        self.loop.run()
-
-    def _start_verify(self):
-        try:
-            self.device.VerifyStart("any")
-            self.is_scanning = True
-            print(f"\r{BOLD}{CYAN}[•]{RESET} {BOLD}Ready! Touch the fingerprint sensor now...{RESET}       ", end="", flush=True)
-        except Exception as e:
-            print(f"\n{RED}[-] VerifyStart error: {e}{RESET}")
-
-    def _schedule_rearm(self, delay_ms=180):
-        if self.rearm_timer:
-            try:
-                GLib.source_remove(self.rearm_timer)
-            except Exception:
-                pass
-        self.rearm_timer = GLib.timeout_add(delay_ms, self._do_rearm)
-
-    def _do_rearm(self):
-        self.rearm_timer = None
-        if not self.claimed or not self.device:
-            return False
-        for attempt in range(6):
-            try:
-                self.device.VerifyStart("any")
-                self.is_scanning = True
-                print(f"{BOLD}{CYAN}[•]{RESET} {BOLD}Ready! Touch the fingerprint sensor with your enrolled finger...{RESET}\n", flush=True)
-                return False
-            except dbus.DBusException as e:
-                err_str = str(e)
-                if "AlreadyInUse" in err_str:
-                    try:
-                        self.device.VerifyStop()
-                    except Exception:
-                        pass
-                    time.sleep(0.08)
-                    continue
-                elif "ClaimDevice" in err_str:
-                    try:
-                        self.claimed = False
-                        if self.claim():
-                            self.device.VerifyStart("any")
-                            self.is_scanning = True
-                            print(f"{BOLD}{CYAN}[•]{RESET} {BOLD}Ready! Touch the fingerprint sensor with your enrolled finger...{RESET}\n", flush=True)
-                            return False
-                    except Exception:
-                        pass
-                time.sleep(0.08)
-            except Exception:
-                time.sleep(0.08)
-        self.rearm_timer = GLib.timeout_add(150, self._do_rearm)
-        return False
-
-    def _on_finger_selected(self, finger):
-        pass
-
-    def _on_props_changed(self, interface, changed, invalidated):
-        if "finger-present" in changed and bool(changed["finger-present"]):
-            print(f"\r{YELLOW}[⚡] Finger detected! Capturing fingerprint...{RESET}                 ", end="", flush=True)
-
-    def _on_verify_status(self, result, done):
-        if result == "verify-match":
-            print(f"\r{BOLD}{GREEN}[✓] MATCH SUCCESS! Fingerprint verified successfully!{RESET}      \n")
-            print(f"    {DIM}The saved fingerprint template matched this capture.{RESET}\n")
-            try:
-                self.device.VerifyStop()
-            except Exception:
-                pass
-            self.is_scanning = False
-            self._schedule_rearm(600)
-        elif result == "verify-no-match":
-            print(f"\r{BOLD}{RED}[✗] NO MATCH! The saved template did not match this capture.{RESET}       \n")
-            print(f"    {YELLOW}Action: Lift your finger and try again with your authentic enrolled finger.{RESET}\n")
-            try:
-                self.device.VerifyStop()
-            except Exception:
-                pass
-            self.is_scanning = False
-            self._schedule_rearm(300)
-        elif result == "verify-swipe-too-short":
-            print(f"\r{YELLOW}[!] Hold finger longer on the sensor...{RESET}                     ")
-            self._schedule_rearm(250)
-        elif result == "verify-finger-not-centered":
-            print(f"\r{YELLOW}[!] Center your finger directly on the sensor pad...{RESET}       ")
-            self._schedule_rearm(250)
-        elif result in ("verify-retry-scan", "verify-remove-and-retry"):
-            print(f"\r{YELLOW}[!] Please lift and press down again...{RESET}                     ")
-            self._schedule_rearm(250)
-        else:
-            if done:
-                try:
-                    self.device.VerifyStop()
-                except Exception:
-                    pass
-                self.is_scanning = False
-                self._schedule_rearm(250)
-
-    # ── Interactive Enrollment Mode ──
-    def run_enrollment(self):
-        info = self.get_device_info()
-        total_stages = info["num_stages"]
-
-        print(f"{BOLD}{MAGENTA}=================================================================={RESET}")
-        print(f"{BOLD}{MAGENTA}             Fingerprint Enrollment ({total_stages} Stages)                  {RESET}")
-        print(f"{BOLD}{MAGENTA}=================================================================={RESET}")
-        print(f" Enrolling: {BOLD}right-index-finger{RESET} for user {BOLD}{self.username}{RESET}\n")
-        print(f" {BOLD}Best Practice for 100% Accuracy:{RESET}")
-        print(f"  • {BOLD}Stages 1–4:{RESET} Center of your finger pad, flat and steady.")
-        print(f"  • {BOLD}Stages 5–7:{RESET} Roll slightly left and right for edge coverage.")
-        print(f"  • {BOLD}Stages 8–{total_stages}:{RESET} Slightly higher (tip) and lower (pad base).\n")
-
-        if not self.claim():
-            return
-
-        self.enroll_stage = 0
-        self.enroll_total_stages = total_stages
-        self.dev_obj.connect_to_signal("EnrollStatus", self._on_enroll_status, dbus_interface="net.reactivated.Fprint.Device")
-        self.dev_obj.connect_to_signal("PropertiesChanged", self._on_props_changed, dbus_interface="org.freedesktop.DBus.Properties")
-
-        try:
-            self.device.EnrollStart("right-index-finger")
-            self.is_enrolling = True
-            print(f"{BOLD}[1/{total_stages}] Place your finger on the sensor...{RESET}", flush=True)
-            self.loop.run()
-        except dbus.DBusException as e:
-            print(f"{RED}[-] Enroll error: {e}{RESET}")
-            self.cleanup()
-
-    def _on_enroll_status(self, result, done):
-        info = self.get_device_info()
-        total_stages = info["num_stages"]
-
+    def on(result, done):
         if result == "enroll-stage-passed":
-            self.enroll_stage += 1
-            pct = int((self.enroll_stage / total_stages) * 100)
-            bar = "█" * (self.enroll_stage * 2) + "░" * ((total_stages - self.enroll_stage) * 2)
-            print(f"{GREEN}[✓] Stage {self.enroll_stage}/{total_stages} passed! [{bar}] {pct}%{RESET}")
-            if not done and self.enroll_stage < total_stages:
-                print(f"{BOLD}[{self.enroll_stage + 1}/{total_stages}] Lift finger and place it down again...{RESET}", flush=True)
+            n[0] += 1
+            say(f"{G}[ok] stage {n[0]}/{total}{X}" + ("" if done else "  lift and touch again"))
         elif result == "enroll-completed":
-            try:
-                self.device.EnrollStop()
-            except Exception:
-                pass
-            self.is_enrolling = False
-            print(f"\n{BOLD}{GREEN}🎉 ENROLLMENT COMPLETED SUCCESSFULLY!{RESET}")
-            print(f"   Your fingerprint template is saved and active for Touch ID.\n")
-            self.cleanup()
-        elif result == "enroll-retry-scan":
-            print(f"{YELLOW}[!] Lift finger and try pressing firmly again...{RESET}", flush=True)
-        elif result == "enroll-swipe-too-short":
-            print(f"{YELLOW}[!] Hold your finger steady for a moment longer...{RESET}", flush=True)
-        elif result == "enroll-finger-not-centered":
-            print(f"{YELLOW}[!] Place the center of your finger pad on the sensor...{RESET}", flush=True)
-        elif result == "enroll-failed":
-            print(f"{RED}[-] Enrollment failed. Please run again.{RESET}")
-            self.cleanup()
+            say(f"{G}{B}enrolled {finger}{X}  (now run: test-fingerprint verify)")
+            return 0
+        elif result == "enroll-failed" or result in hints:
+            say(f"{Y}[!] {hints.get(result, 'enrollment failed')}{X}")
+            if result in ("enroll-failed", "enroll-data-full", "enroll-unknown-error"):
+                return 1
+
+    say(f"enrolling {B}{finger}{X} for {USER}: touch the sensor ({total} stages, Ctrl+C aborts)")
+    return session(bus, obj, dev, (lambda: dev.EnrollStart(finger), "EnrollStatus"), dev.EnrollStop, on)
 
 
-def main():
-    action = sys.argv[1] if len(sys.argv) > 1 else "scan"
+def cmd_verify(bus, obj, dev, props):
+    if not fingers(dev):
+        say(f"{Y}nothing enrolled: run test-fingerprint enroll{X}")
+        return 1
+    say("touch the sensor (Ctrl+C quits)")
 
-    tester = FingerprintTester()
+    def on(result, done):
+        if result == "verify-match":
+            say(f"{G}{B}MATCH{X}")
+            return 0
+        if result == "verify-no-match":
+            say(f"{R}NO MATCH{X}")
+            return 1
+        say(f"{Y}[!] {result}{X}")
+        return 1 if done else None
 
-    if action in ("scan", "verify", "test"):
-        tester.run_scanner()
-    elif action in ("enroll", "add"):
-        tester.run_enrollment()
-    elif action in ("list", "ls"):
-        fingers = tester.list_fingers()
-        info = tester.get_device_info()
-        print(f"Device: {info['name']}")
-        print(f"User:   {tester.username}")
-        if fingers:
-            print(f"Enrolled Fingers ({len(fingers)}):")
-            for i, f in enumerate(fingers):
-                print(f"  [{i}] {GREEN}{f}{RESET}")
-        else:
-            print("No enrolled fingerprints found.")
-    elif action in ("delete", "rm", "clear"):
-        try:
-            tester.claim()
-            tester.device.DeleteEnrolledFingers(tester.username)
-            tester.release()
-            print(f"{GREEN}[✓] Enrolled fingerprints deleted for {tester.username}.{RESET}")
-        except Exception as e:
-            print(f"{RED}[-] Failed to delete prints: {e}{RESET}")
-    else:
-        print(f"Usage: test-fingerprint [scan|enroll|list|delete]")
-        print("  scan   - Interactive live scanner (default)")
-        print("  enroll - Re-enroll right-index-finger with visual guide")
-        print("  list   - List registered fingerprints")
-        print("  delete - Clear enrolled fingerprints")
+    return session(bus, obj, dev, (lambda: dev.VerifyStart("any"), "VerifyStatus"), dev.VerifyStop, on)
 
+
+def cmd_list(bus, obj, dev, props):
+    f = fingers(dev)
+    say("\n".join(f) if f else "none")
+    return 0
+
+
+def cmd_delete(bus, obj, dev, props):
+    dev.Claim(USER)
+    try:
+        dev.DeleteEnrolledFingers2()
+    finally:
+        dev.Release()
+    say(f"{G}deleted all prints for {USER}{X}")
+    return 0
+
+
+CMDS = {"status": cmd_status, "enroll": cmd_enroll, "verify": cmd_verify, "list": cmd_list, "delete": cmd_delete}
 
 if __name__ == "__main__":
-    main()
+    name = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if name not in CMDS:
+        sys.exit(__doc__)
+    sys.exit(CMDS[name](*connect()))
