@@ -138,7 +138,7 @@ static u32  MS sh_WaitForSingleObject(void*h,u32 ms){ return 0; /*WAIT_OBJECT_0*
 static u32  MS sh_WaitForSingleObjectEx(void*h,u32 ms,int a){ return 0; }
 static void* MS sh_CreateThread(void*sa,u64 st,void*fn,void*arg,u32 fl,u32*id){ if(id)*id=4321; return (void*)0x3000; }
 static int  MS sh_DeviceIoControl(void*h,u32 c,void*ib,u32 il,void*ob,u32 ol,u32*ret,void*ov){
-  if(c==0x00442018 && ob && ol>=2){ ((u8*)ob)[0]=152; ((u8*)ob)[1]=40; if(ret)*ret=2; return 1; }
+  if(c==0x00442018 && ob && ol>=2){ ((u8*)ob)[0]=64; ((u8*)ob)[1]=80; if(ret)*ret=2; return 1; }
   g_lasterr=1; if(ret)*ret=0; return 0;
 }
 
@@ -449,8 +449,8 @@ static void resize(u8*src,int sw,int sh,int dw,int dh){ for(int y=0;y<dh;y++)for
 // Prepare an ENG_W x ENG_H frame in `small`. If the source is at least as large,
 // crop the CENTERED window (preserves true ridge geometry — no aspect distortion);
 // otherwise scale. FT9201_SCALE forces the old scale path for A/B testing.
-#define FRAME_W 152
-#define FRAME_H 40
+#define FRAME_W 64
+#define FRAME_H 80
 static void prepare_frame(const u8*src,int sw,int sh){
   if(sw>=FRAME_W && sh>=FRAME_H){
     int ox=(sw-FRAME_W)/2, oy=(sh-FRAME_H)/2;
@@ -531,8 +531,8 @@ static void build_storage_vtable(void){
 
 /* ==================== public API (ft9366_engine.h) ==================== */
 #include "ft9366_engine.h"
-#define ENG_W 152
-#define ENG_H 40
+#define ENG_W 64
+#define ENG_H 80
 static void *g_iface;
 
 void ft9366_engine_geometry(int *w,int *h){ if(w)*w=ENG_W; if(h)*h=ENG_H; }

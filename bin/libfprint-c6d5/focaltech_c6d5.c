@@ -14,10 +14,13 @@
 #define FT_EP_OUT            0x01
 #define FT_EP_IN             0x82
 #define FT_CMD_CONTROL       0x82
-#define FT_IMAGE_WIDTH       152
-#define FT_IMAGE_HEIGHT      40
+#define FT_IMAGE_WIDTH       64
+#define FT_IMAGE_HEIGHT      80
 #define FT_IMAGE_PIXELS      (FT_IMAGE_WIDTH * FT_IMAGE_HEIGHT)
 #define FT_RAW_IMAGE_SIZE    (FT_IMAGE_PIXELS * 2)
+/* Replies are framed: 02 <len hi> <len lo> <code> <payload...> <xor>. */
+#define FT_FRAME_HDR         4
+#define FT_IMAGE_FRAME_SIZE  (FT_FRAME_HDR + FT_RAW_IMAGE_SIZE + 2)
 #define FT_ENROLL_SAMPLES    10
 #define FT_STATUS_PRESENT    0x05
 
@@ -180,15 +183,16 @@ read_image_cb (FpiUsbTransfer *transfer,
       return;
     }
 
-  if (transfer->actual_length != FT_RAW_IMAGE_SIZE)
+  if (transfer->actual_length < FT_FRAME_HDR + FT_RAW_IMAGE_SIZE ||
+      transfer->buffer[0] != 0x02)
     {
       g_warning ("c6d5: short raw image read (%zd of %u bytes)",
-                 transfer->actual_length, FT_RAW_IMAGE_SIZE);
+                 transfer->actual_length, FT_FRAME_HDR + FT_RAW_IMAGE_SIZE);
       mark_protocol_error (ssm, "Incomplete FocalTech image capture");
       return;
     }
 
-  memcpy (self->raw_image, transfer->buffer, FT_RAW_IMAGE_SIZE);
+  memcpy (self->raw_image, transfer->buffer + FT_FRAME_HDR, FT_RAW_IMAGE_SIZE);
   fpi_ssm_next_state (ssm);
 }
 
@@ -231,7 +235,8 @@ static gboolean
 response_has_status (FpiDeviceFocaltechC6d5 *self,
                      guint8                 status)
 {
-  return self->response_len >= 1 && self->response[0] == status;
+  return self->response_len > FT_FRAME_HDR && self->response[0] == 0x02 &&
+         self->response[FT_FRAME_HDR] == status;
 }
 
 static void
@@ -279,7 +284,7 @@ convert_image (FpiDeviceFocaltechC6d5 *self)
       gint value;
 
       memcpy (&raw, self->raw_image + i * 2, sizeof (raw));
-      value = MAX (-(gint16) GUINT16_FROM_LE (raw), 0);
+      value = MAX ((gint16) GUINT16_FROM_LE (raw), 0);
       pixels[i] = value;
       minimum = MIN (minimum, value);
       maximum = MAX (maximum, value);
@@ -422,7 +427,7 @@ scan_run_state (FpiSsm   *ssm,
       {
         FpiUsbTransfer *transfer = fpi_usb_transfer_new (device);
         transfer->ssm = ssm;
-        fpi_usb_transfer_fill_bulk (transfer, FT_EP_IN, FT_RAW_IMAGE_SIZE);
+        fpi_usb_transfer_fill_bulk (transfer, FT_EP_IN, FT_IMAGE_FRAME_SIZE);
         fpi_usb_transfer_submit (transfer, FT_CMD_TIMEOUT,
                                  fpi_device_get_cancellable (device),
                                  read_image_cb, NULL);
