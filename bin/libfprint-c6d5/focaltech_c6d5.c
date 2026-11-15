@@ -535,13 +535,16 @@ scan_complete (FpiSsm   *ssm,
       }
 
     self->enroll_done++;
-    fpi_device_enroll_progress (device, self->enroll_done, NULL, NULL);
-
-    if (update != 0 && self->enroll_done < FT_ENROLL_SAMPLES)
+    if (update != 0)
       {
+        if (self->enroll_done < FT_ENROLL_SAMPLES)
+          fpi_device_enroll_progress (device, self->enroll_done, NULL, NULL);
         start_scan (device);
         return;
       }
+
+    self->enroll_done = FT_ENROLL_SAMPLES;
+    fpi_device_enroll_progress (device, self->enroll_done, NULL, NULL);
   }
 
   {

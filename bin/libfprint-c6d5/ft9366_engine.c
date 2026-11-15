@@ -145,7 +145,7 @@ static int  MS sh_DeviceIoControl(void*h,u32 c,void*ib,u32 il,void*ob,u32 ol,u32
 // Registry values copied from the matching c6d5 INF's FTFP_AlgInfo.AddReg.
 typedef struct { const char *name; u32 value; } RegDword;
 static const RegDword g_reg_dwords[]={
-  {"AlgMaxTemplates",96},{"EnrollMaxTemplates",16},{"EnrollScore",100},
+  {"AlgMaxTemplates",96},{"EnrollMaxTemplates",10},{"EnrollScore",100},
   {"VerifyLevel",15},{"UpdateLevel",16},{"NonFingerDetect",0},
   {"AppLockEnable",1},{"RegressionEnable",0},{"CheckEnable",0},
   {"ValidEreaScore",75},{"ValidEreaCenterRate",200},{"QualityScore",30},
