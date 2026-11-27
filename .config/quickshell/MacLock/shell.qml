@@ -26,8 +26,16 @@ ShellRoot {
     readonly property bool daemonMode: Quickshell.env("MACLOCK_DAEMON") === "1"
     // Default launch keeps the original behavior and locks immediately. In daemon mode, wait for IPC.
     property bool lockRequested: !daemonMode
+    property bool lockSoundPlayed: false
     function requestLock() {
-        if (!preview) lockRequested = true;
+        if (!preview && !lockRequested) {
+            if (Hyprland.focusedMonitor) primary = Hyprland.focusedMonitor.name;
+            lockState.now = new Date();
+            lockRequested = true;
+            if (!lockSoundPlayed) { lockSoundPlayed = true; lockState.sound("lock"); }
+            if (!wpProc.running) wpProc.running = true;
+            if (!metaProc.running) metaProc.running = true;
+        }
     }
     IpcHandler {
         target: "lockscreen"
@@ -123,9 +131,9 @@ ShellRoot {
             onStreamFinished: lockState.capsLock = text.trim() === "true"
         }
     }
-    Timer { interval: 700; repeat: true; running: true; triggeredOnStart: true; onTriggered: lockState.checkCaps() }
+    Timer { interval: 700; repeat: true; running: root.lockRequested || root.preview; triggeredOnStart: true; onTriggered: lockState.checkCaps() }
 
-    Timer { interval: 1000; running: true; repeat: true; triggeredOnStart: true; onTriggered: lockState.now = new Date() }
+    Timer { interval: 1000; running: root.lockRequested || root.preview; repeat: true; triggeredOnStart: true; onTriggered: lockState.now = new Date() }
     // preview-only test hook: MACLOCK_TEST_MORPH=1 flips 12/24-hour every 1.5 s so the clock morph can be checked
     Timer { interval: 1500; repeat: true; running: root.preview && Quickshell.env("MACLOCK_TEST_MORPH") === "1"; onTriggered: lockState.use24h = !lockState.use24h }
     Timer { id: idleTimer; interval: 9000; onTriggered: if (lockState.pass.length === 0 && !lockState.busy) lockState.engaged = false }
@@ -144,7 +152,16 @@ ShellRoot {
             }
         }
     }
-    Timer { id: quitTimer; interval: 150; onTriggered: Qt.quit() }
+    Timer {
+        id: quitTimer
+        interval: 150
+        onTriggered: {
+            if (!root.preview) {
+                Quickshell.execDetached(["sh", "-c", "sleep 0.3; qs -c MacLock ipc call lockscreen state >/dev/null 2>&1 || exec env MACLOCK_DAEMON=1 qs -c MacLock >/dev/null 2>&1"]);
+            }
+            Qt.quit();
+        }
+    }
 
     PamContext {
         id: pam
@@ -208,6 +225,7 @@ ShellRoot {
 
     // Resolve wallpaper paths independently of slower network/profile probes so the lock scene can decode them immediately.
     Process {
+        id: wpProc
         running: true
         command: ["sh", "-c",
             "p=$(jq -r '.wallpaperPath // empty' \"$HOME/.config/macbar/settings.json\" 2>/dev/null); "
@@ -227,6 +245,7 @@ ShellRoot {
 
     // ── one-shot lookups: real name, avatar, wifi, and other settings
     Process {
+        id: metaProc
         running: true
         command: ["sh", "-c",
             "n=$(getent passwd \"$USER\" | cut -d: -f5 | cut -d, -f1); printf '%s\\n' \"${n:-$USER}\"; "
@@ -255,7 +274,10 @@ ShellRoot {
                 var lang = (l[8] || "auto").trim();
                 Qt.uiLanguage = (lang === "auto" || lang === "null") ? "" : lang;
                 if (!Quickshell.env("MACLOCK_CLOCK")) { try { lockState.clockCfg = JSON.parse((l[9] || "{}").trim() || "{}"); } catch (e) { } }
-                if (!root.preview) lockState.sound("lock");
+                if (!root.preview && root.lockRequested && !root.lockSoundPlayed) {
+                    root.lockSoundPlayed = true;
+                    lockState.sound("lock");
+                }
             }
         }
     }

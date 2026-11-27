@@ -24,7 +24,8 @@ Item {
     focus: true
 
     // ── entrance: start once the wallpaper is decoded (or after a short timeout), so it never fades in from black
-    Timer { id: showTimer; interval: 450; running: true; onTriggered: ls.shown = true }
+    Timer { id: showTimer; interval: 120; running: true; onTriggered: ls.shown = true }
+    Component.onCompleted: if (wall.status === Image.Ready || wall.status === Image.Error || ls.st.wallpaper === "") ls.shown = true
     Connections {
         target: wall
         function onStatusChanged() { if (wall.status === Image.Ready || wall.status === Image.Error) ls.shown = true; }
@@ -32,7 +33,7 @@ Item {
 
     // whole screen fades in over the (xray) desktop and back out on unlock
     opacity: shown && !leaving ? 1 : 0
-    Behavior on opacity { NumberAnimation { duration: ls.leaving ? 420 : 650; easing.type: Easing.OutQuint } }
+    Behavior on opacity { NumberAnimation { duration: ls.leaving ? 320 : 200; easing.type: Easing.OutQuint } }
 
     // ═════════════ BACKDROP ═════════════
     Rectangle { anchors.fill: parent; color: "#0b0b10" }

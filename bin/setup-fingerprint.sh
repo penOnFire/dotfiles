@@ -193,10 +193,10 @@ fi
 echo "[+] Successfully installed patched libfprint to $LIB_DIR/libfprint-2.so.2"
 
 # 5. Configure PAM for Hyprlock / Quickshell
+# Touch ID runs natively via MacLock's fprint-listener.py over D-Bus; keep PAM fast for password submit.
 echo "[*] Configuring PAM authentication in /etc/pam.d/hyprlock..."
 cat << 'EOF' > /etc/pam.d/hyprlock
-# PAM configuration for Hyprlock / MacLock with fingerprint support
-auth    sufficient      pam_fprintd.so max_tries=1 timeout=10
+# PAM configuration for MacLock password verification (Touch ID runs via fprint-listener.py)
 @include common-auth
 EOF
 
