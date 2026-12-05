@@ -2,12 +2,17 @@
 # Each WlSessionLock instance is used once. Start a fresh IPC-capable instance per lock.
 set -u
 
+LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/maclock-ipc.lock"
+exec 8>"$LOCK_FILE"
+flock -w 8 8 || exit 0
+
 get_state() {
     qs -c MacLock ipc call lockscreen state 2>/dev/null || true
 }
 
 lock_now() {
-    exec qs -c MacLock ipc call lockscreen lock
+    qs -c MacLock ipc call lockscreen lock >/dev/null 2>&1
+    exit $?
 }
 
 state=$(get_state)
@@ -31,11 +36,15 @@ case "$state" in
             printf '%s\n' 'MacLock is still shutting down; try the lock key again in a moment.' >&2
             exit 1
         fi
+        case "$state" in
+            ready) lock_now ;;
+            busy) exit 0 ;;
+        esac
         ;;
 esac
 
-# No live IPC endpoint: create a new instance, wait for it, then request the lock.
-MACLOCK_DAEMON=1 qs -c MacLock >/dev/null 2>&1 &
+# No live IPC endpoint: create a new single instance, wait for it, then request the lock.
+MACLOCK_DAEMON=1 qs -n -c MacLock >/dev/null 2>&1 &
 daemon_pid=$!
 tries=0
 while [ "$tries" -lt 60 ]; do

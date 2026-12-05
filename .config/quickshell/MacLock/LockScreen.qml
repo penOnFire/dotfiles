@@ -12,6 +12,7 @@ import "I18n.js" as I18n
 Item {
     id: ls
     required property var st            // shared lock state (shell.qml)
+    property string screenName: ""
     property bool isPrimary: true
     property bool shown: false          // entrance animation done / running
     readonly property real u: Math.max(0.85, Math.min(1.05, height / 800))   // UI element scale
@@ -22,10 +23,14 @@ Item {
     readonly property bool leaving: st.unlocking
 
     focus: true
+    onVisibleChanged: if (visible) ls.forceActiveFocus()
 
     // ── entrance: start once the wallpaper is decoded (or after a short timeout), so it never fades in from black
     Timer { id: showTimer; interval: 120; running: true; onTriggered: ls.shown = true }
-    Component.onCompleted: if (wall.status === Image.Ready || wall.status === Image.Error || ls.st.wallpaper === "") ls.shown = true
+    Component.onCompleted: {
+        if (wall.status === Image.Ready || wall.status === Image.Error || ls.st.wallpaper === "") ls.shown = true;
+        ls.forceActiveFocus();
+    }
     Connections {
         target: wall
         function onStatusChanged() { if (wall.status === Image.Ready || wall.status === Image.Error) ls.shown = true; }
@@ -60,7 +65,7 @@ Item {
             id: wallVideo
             anchors.fill: wall
             scale: wall.scale
-            active: ls.st.wallpaperVideo !== ""
+            active: ls.st.wallpaperVideo !== "" && (ls.isPrimary || Quickshell.screens.length <= 1)
             sourceComponent: Item {
                 MediaPlayer {
                     source: "file://" + ls.st.wallpaperVideo
@@ -1562,10 +1567,10 @@ Item {
         }
     }
 
-    // ═════════════ USER + PASSWORD (bottom) ═════════════
+    // ═════════════ USER + PASSWORD (bottom — shown on every display so multi-monitor unlock is never blind) ═════════════
     Column {
         id: login
-        visible: ls.isPrimary
+        visible: true
         // repel: the bubble pressing down into the avatar / password pushes them down and squashes them
         transform: [
             Translate {
@@ -1692,7 +1697,7 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.IBeamCursor
-                onPressed: { ls.forceActiveFocus(); ls.st.poke(); }
+                onPressed: { ls.st.focusScreen(ls.screenName); ls.forceActiveFocus(); ls.st.poke(); }
             }
             ContourGlow {
                 cornerR: pwBox.height / 2
@@ -1736,6 +1741,7 @@ Item {
                     if (!dotModel.get(i).dying) { dotModel.setProperty(i, "dying", true); alive--; }
             }
             Connections { target: ls.st; function onPassChanged() { pwBox.syncDots(); } }
+            Component.onCompleted: pwBox.syncDots()
             Item {
                 anchors.left: parent.left; anchors.leftMargin: 16 * ls.u
                 anchors.right: ls.st.capsLock ? capsIcon.left : goBtn.left; anchors.rightMargin: 8 * ls.u
@@ -1872,6 +1878,7 @@ Item {
     property bool enterHeld: false
     Keys.onReleased: event => { if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { if (!event.isAutoRepeat) ls.enterHeld = false; } }
     Keys.onPressed: event => {
+        ls.st.focusScreen(ls.screenName);
         ls.st.poke();
         if (event.key === Qt.Key_CapsLock) capsSoon.restart();
         if (ls.st.busy || ls.st.unlocking) { event.accepted = true; return; }
@@ -1900,9 +1907,12 @@ Item {
         property point last: Qt.point(-1, -1)
         onPositionChanged: mouse => {
             // ignore the synthetic move a new surface gets on map
-            if (last.x >= 0 && (Math.abs(mouse.x - last.x) > 2 || Math.abs(mouse.y - last.y) > 2)) ls.st.poke();
+            if (last.x >= 0 && (Math.abs(mouse.x - last.x) > 2 || Math.abs(mouse.y - last.y) > 2)) {
+                ls.st.focusScreen(ls.screenName);
+                ls.st.poke();
+            }
             last = Qt.point(mouse.x, mouse.y);
         }
-        onClicked: { ls.forceActiveFocus(); ls.st.poke(); }
+        onClicked: { ls.st.focusScreen(ls.screenName); ls.forceActiveFocus(); ls.st.poke(); }
     }
 }

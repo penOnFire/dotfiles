@@ -26,7 +26,7 @@ cat << 'EOF' > /etc/systemd/logind.conf.d/fast-sleep.conf
 [Login]
 HandleLidSwitch=suspend
 HandleLidSwitchExternalPower=suspend
-HandleLidSwitchDocked=ignore
+HandleLidSwitchDocked=suspend
 InhibitDelayMaxSec=2
 HoldoffTimeoutSec=5s
 EOF

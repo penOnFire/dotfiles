@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# macshell-sleep - Lock all displays via pre-warmed MacLock, confirm session lock,
+# and suspend cleanly (even when HDMI marks systemd-logind as Docked=true).
+# ==============================================================================
+set -u
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+LOCK_FD_FILE="${RUNTIME_DIR}/macshell-sleep.lock"
+
+exec 9>"${LOCK_FD_FILE}"
+flock -n 9 || exit 0
+
+# 1. Lock MacLock synchronously across all displays and notify logind sessions
+sh "${HOME}/.config/quickshell/MacLock/lock-via-ipc.sh" >/dev/null 2>&1 || true
+loginctl lock-sessions >/dev/null 2>&1 || true
+
+# 2. Wait briefly (up to 500ms) for MacLock to report busy (surfaces active)
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    state=$(qs -c MacLock ipc call lockscreen state 2>/dev/null || true)
+    [ "${state}" = "busy" ] && break
+    sleep 0.05
+done
+
+# 3. If triggered by lid-close and the lid was immediately reopened, stay awake
+if [ "${1:-}" = "lid" ] && grep -qi "open" /proc/acpi/button/lid/*/state 2>/dev/null; then
+    exit 0
+fi
+
+# 4. Suspend (works regardless of HDMI Docked=true state)
+exec systemctl suspend

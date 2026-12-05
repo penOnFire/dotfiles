@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# macshell-wake - Wake all displays (eDP + slow-handshaking HDMI/DP) and safely
+# restore laptop backlight without clobbering brightness with stale saved values.
+# ==============================================================================
+set -u
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+DIM_FLAG="${RUNTIME_DIR}/macshell-dimmed"
+
+# 1. Immediately wake all currently registered outputs
+hyprctl dispatch dpms on >/dev/null 2>&1 || true
+
+# 2. Restore brightness ONLY if hypridle dimmed it, or rescue near-zero backlight
+if [ -f "${DIM_FLAG}" ]; then
+    rm -f "${DIM_FLAG}"
+    brightnessctl -r -c backlight >/dev/null 2>&1 || true
+fi
+cur_pct=$(brightnessctl -m -c backlight 2>/dev/null | cut -d, -f4 | tr -d '%')
+if [ -n "${cur_pct}" ] && [ "${cur_pct}" -le 5 ] 2>/dev/null; then
+    brightnessctl -q -c backlight set 50% >/dev/null 2>&1 || true
+fi
+
+# 3. Re-assert DPMS on for external HDMI/DP monitors that finish HPD/EDID 0.8-2.2s after wake
+(
+    for delay in 0.8 1.4; do
+        sleep "${delay}"
+        if hyprctl -j monitors 2>/dev/null | jq -e '.[] | select(.dpmsStatus == false)' >/dev/null 2>&1; then
+            hyprctl dispatch dpms on >/dev/null 2>&1 || true
+        fi
+    done
+) >/dev/null 2>&1 </dev/null &

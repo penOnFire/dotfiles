@@ -27,17 +27,46 @@ ShellRoot {
     // Default launch keeps the original behavior and locks immediately. In daemon mode, wait for IPC.
     property bool lockRequested: !daemonMode
     property bool lockSoundPlayed: false
+    property bool lidClosed: false
+    function screenExists(name) {
+        if (!name) return false;
+        for (var i = 0; i < Quickshell.screens.length; i++) {
+            if (Quickshell.screens[i].name === name) return true;
+        }
+        return false;
+    }
+    function ensurePrimary() {
+        var screens = Quickshell.screens;
+        if (screens.length === 0) return;
+        if (lidClosed && screens.length > 1) {
+            for (var i = 0; i < screens.length; i++) {
+                if (screens[i].name.indexOf("eDP") !== 0) { primary = screens[i].name; return; }
+            }
+        }
+        if (screenExists(primary)) return;
+        if (Hyprland.focusedMonitor && screenExists(Hyprland.focusedMonitor.name)) {
+            primary = Hyprland.focusedMonitor.name;
+            return;
+        }
+        for (var j = 0; j < screens.length; j++) {
+            if (screens[j].name.indexOf("eDP") === 0) { primary = screens[j].name; return; }
+        }
+        primary = screens[0].name;
+    }
     function requestLock() {
         if (!preview && !lockRequested) {
-            if (Hyprland.focusedMonitor) primary = Hyprland.focusedMonitor.name;
+            if (Hyprland.focusedMonitor && screenExists(Hyprland.focusedMonitor.name)) primary = Hyprland.focusedMonitor.name;
+            ensurePrimary();
             lockState.now = new Date();
             lockRequested = true;
             if (!lockSoundPlayed) { lockSoundPlayed = true; lockState.sound("lock"); }
+            if (!lidProc.running) lidProc.running = true;
             if (!wpProc.running) wpProc.running = true;
             if (!metaProc.running) metaProc.running = true;
         }
     }
     IpcHandler {
+        enabled: !root.preview
         target: "lockscreen"
         function state(): string {
             if (lock.wasSecure) return lock.secure ? "busy" : "stopping";
@@ -46,18 +75,37 @@ ShellRoot {
         function lock(): void { root.requestLock(); }
     }
 
-    // the monitor that was focused when the lock started gets the full layout
+    // the monitor that was focused when the lock started (or external display when lid is closed) gets the full layout
     property string primary: ""
-    function pickPrimary() {
-        if (primary === "" && Hyprland.focusedMonitor) primary = Hyprland.focusedMonitor.name;
-    }
-    Component.onCompleted: pickPrimary()
-    // Hyprland's state arrives a moment after startup; only fall back to the first screen if it never does
+    Component.onCompleted: ensurePrimary()
     Timer {
         interval: 400; running: true
-        onTriggered: if (root.primary === "" && Quickshell.screens.length > 0) root.primary = Quickshell.screens[0].name
+        onTriggered: root.ensurePrimary()
     }
-    Connections { target: Hyprland; function onFocusedMonitorChanged() { root.pickPrimary(); } }
+    Connections {
+        target: Quickshell
+        function onScreensChanged() { root.ensurePrimary(); }
+    }
+    Connections {
+        target: Hyprland
+        function onFocusedMonitorChanged() {
+            if (!root.lockRequested && Hyprland.focusedMonitor && root.screenExists(Hyprland.focusedMonitor.name))
+                root.primary = Hyprland.focusedMonitor.name;
+            else
+                root.ensurePrimary();
+        }
+    }
+    Process {
+        id: lidProc
+        running: true
+        command: ["sh", "-c", "cat /proc/acpi/button/lid/*/state 2>/dev/null || true"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                root.lidClosed = text.toLowerCase().indexOf("closed") >= 0;
+                root.ensurePrimary();
+            }
+        }
+    }
 
     QtObject {
         id: lockState
@@ -96,6 +144,7 @@ ShellRoot {
             saveProc.running = true;
         }
         function checkCaps() { if (!capsProc.running) capsProc.running = true; }
+        function focusScreen(name) { if (name && root.screenExists(name) && !root.lidClosed) root.primary = name; }
 
         function poke() {
             engaged = true;
@@ -157,7 +206,7 @@ ShellRoot {
         interval: 150
         onTriggered: {
             if (!root.preview) {
-                Quickshell.execDetached(["sh", "-c", "sleep 0.3; qs -c MacLock ipc call lockscreen state >/dev/null 2>&1 || exec env MACLOCK_DAEMON=1 qs -c MacLock >/dev/null 2>&1"]);
+                Quickshell.execDetached(["sh", "-c", "sleep 0.3; qs -c MacLock ipc call lockscreen state >/dev/null 2>&1 || exec env MACLOCK_DAEMON=1 qs -n -c MacLock >/dev/null 2>&1"]);
             }
             Qt.quit();
         }
@@ -302,6 +351,7 @@ ShellRoot {
             LockScreen {
                 anchors.fill: parent
                 st: lockState
+                screenName: surf.screen ? surf.screen.name : ""
                 isPrimary: root.primary === "" || surf.screen === null || surf.screen.name === root.primary
             }
         }
@@ -323,6 +373,7 @@ ShellRoot {
             LockScreen {
                 anchors.fill: parent
                 st: lockState
+                screenName: pw.modelData ? pw.modelData.name : ""
                 isPrimary: root.primary === "" || pw.modelData.name === root.primary
             }
         }
