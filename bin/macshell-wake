@@ -8,6 +8,12 @@ set -u
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 DIM_FLAG="${RUNTIME_DIR}/macshell-dimmed"
 
+# 0. Unless triggered by an explicit lid-open switch event, never light up displays while the lid is closed
+if [ "${1:-}" != "lid-open" ] && grep -qi "closed" /proc/acpi/button/lid/*/state 2>/dev/null; then
+    hyprctl dispatch dpms off >/dev/null 2>&1 || true
+    exit 0
+fi
+
 # 1. Immediately wake all currently registered outputs
 hyprctl dispatch dpms on >/dev/null 2>&1 || true
 
@@ -25,6 +31,9 @@ fi
 (
     for delay in 0.8 1.4; do
         sleep "${delay}"
+        if grep -qi "closed" /proc/acpi/button/lid/*/state 2>/dev/null; then
+            exit 0
+        fi
         if hyprctl -j monitors 2>/dev/null | jq -e '.[] | select(.dpmsStatus == false)' >/dev/null 2>&1; then
             hyprctl dispatch dpms on >/dev/null 2>&1 || true
         fi

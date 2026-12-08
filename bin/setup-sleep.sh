@@ -33,15 +33,25 @@ HoldoffTimeoutSec=5s
 EOF
 systemctl reload systemd-logind
 
-echo "[3/5] Enabling built-in keyboard wakeup (/etc/udev/rules.d/90-keyboard-wakeup.rules)..."
+echo "[3/5] Disabling spurious i8042 (IRQ 1) s2idle wakeups (/etc/udev/rules.d/90-keyboard-wakeup.rules + sleep hook)..."
 mkdir -p /etc/udev/rules.d
 cat << 'EOF' > /etc/udev/rules.d/90-keyboard-wakeup.rules
-ACTION=="add", SUBSYSTEM=="serio", DRIVERS=="atkbd", ATTR{power/wakeup}="enabled"
+ACTION=="add", SUBSYSTEM=="serio", DRIVERS=="atkbd", ATTR{power/wakeup}="disabled"
 EOF
 udevadm control --reload-rules
-if [ -w /sys/devices/platform/i8042/serio0/power/wakeup ]; then
-    echo enabled > /sys/devices/platform/i8042/serio0/power/wakeup
+for p in /sys/devices/platform/i8042/serio*/power/wakeup; do
+    [ -w "$p" ] && echo disabled > "$p"
+done
+mkdir -p /etc/systemd/system-sleep
+cat << 'EOF' > /etc/systemd/system-sleep/disable-i8042-wake
+#!/bin/sh
+if [ "$1" = "pre" ]; then
+    for p in /sys/devices/platform/i8042/serio*/power/wakeup; do
+        [ -w "$p" ] && echo disabled > "$p"
+    done
 fi
+EOF
+chmod +x /etc/systemd/system-sleep/disable-i8042-wake
 
 echo "[4/5] Removing pam_fprintd stall from /etc/pam.d/hyprlock (Touch ID runs via fprint-listener.py)..."
 cat << 'EOF' > /etc/pam.d/hyprlock
@@ -67,3 +77,4 @@ systemctl reload polkit 2>/dev/null || true
 echo "[+] Done."
 echo "    Active mem_sleep: $(cat /sys/power/mem_sleep)"
 echo "    HandleLidSwitchDocked: $(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager HandleLidSwitchDocked)"
+echo "    i8042 serio0 wakeup: $(cat /sys/devices/platform/i8042/serio0/power/wakeup 2>/dev/null || echo n/a)"

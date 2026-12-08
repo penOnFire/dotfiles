@@ -22,15 +22,10 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
     sleep 0.05
 done
 
-# 3. If triggered by lid-close and the lid was immediately reopened, stay awake
-if [ "${1:-}" = "lid" ] && grep -qi "open" /proc/acpi/button/lid/*/state 2>/dev/null; then
-    exit 0
-fi
-
-# 4. Blank all displays (eDP + HDMI/DP) immediately so both monitors sleep right away
+# 3. Blank all displays (eDP + HDMI/DP) immediately so the panel turns off right away
 hyprctl dispatch dpms off >/dev/null 2>&1 || true
 
-# 5. On lid-close, let systemd-logind own the suspend whenever its active policy is already "suspend" (no double-suspend race)
+# 4. On lid-close, let systemd-logind own the suspend whenever its active policy is already "suspend" (no double-suspend race)
 if [ "${1:-}" = "lid" ]; then
     docked=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager Docked 2>/dev/null || true)
     prop="HandleLidSwitch"
