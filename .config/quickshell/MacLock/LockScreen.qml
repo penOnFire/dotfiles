@@ -1691,6 +1691,15 @@ Item {
                 border.width: 1.5; border.color: "white"
                 opacity: pwGlow.opacity * 0.9
             }
+            Rectangle {
+                anchors.fill: parent; radius: height / 2; color: "transparent"
+                border.width: 1.5
+                border.color: ls.st.fingerprintState === "matched" ? "#30D158"
+                            : (ls.st.fingerprintState === "error" ? "#FF453A" : "#0A84FF")
+                opacity: ls.st.fingerprintState !== "idle" ? 0.65 : 0
+                Behavior on border.color { ColorAnimation { duration: 150 } }
+                Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+            }
             // hover / press: contour glow along the pill, brighter while held
             MouseArea {
                 id: pwMa
@@ -1717,9 +1726,14 @@ Item {
                     visible: ls.st.fingerprintActive
                     width: 14 * ls.u; height: 14 * ls.u
                     kind: "touchid"
-                    color: ls.st.fingerprintMatching ? Qt.rgba(0.4, 0.9, 0.5, 0.95) : Qt.rgba(1, 1, 1, 0.65)
+                    color: ls.st.fingerprintState === "matched" ? "#30D158"
+                         : (ls.st.fingerprintState === "error" ? "#FF453A"
+                            : (ls.st.fingerprintState === "scanning" ? "#0A84FF" : Qt.rgba(1, 1, 1, 0.65)))
+                    Behavior on color { ColorAnimation { duration: 150 } }
                     anchors.verticalCenter: parent.verticalCenter
-                    scale: ls.st.fingerprintMatching ? 1.15 : 1.0
+                    scale: ls.st.fingerprintState === "matched" ? 1.20
+                         : (ls.st.fingerprintState === "scanning" ? 1.15
+                            : (ls.st.fingerprintState === "error" ? 1.08 : 1.0))
                     Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutBack } }
                 }
                 Text {

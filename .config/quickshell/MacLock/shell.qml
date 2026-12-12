@@ -123,7 +123,7 @@ ShellRoot {
         property bool engaged: false
         property bool unlocking: false
         property bool fingerprintActive: false
-        property bool fingerprintMatching: false
+        property string fingerprintState: "idle"   // "idle" | "scanning" | "matched" | "error"
         property string mediaSlot: "top"    // "top" (under the clock) | "bottom" (above the password field)
         property bool capsLock: false
         property bool use24h: true          // MacShell → Menu Bar → "24-hour clock"
@@ -187,6 +187,14 @@ ShellRoot {
     Timer { interval: 1500; repeat: true; running: root.preview && Quickshell.env("MACLOCK_TEST_MORPH") === "1"; onTriggered: lockState.use24h = !lockState.use24h }
     Timer { id: idleTimer; interval: 9000; onTriggered: if (lockState.pass.length === 0 && !lockState.busy) lockState.engaged = false }
     Timer { id: msgTimer; interval: 3500; onTriggered: lockState.message = "" }
+    Timer {
+        id: fpStateTimer
+        interval: 1100
+        onTriggered: {
+            if (lockState.fingerprintState === "error" || lockState.fingerprintState === "scanning")
+                lockState.fingerprintState = "idle";
+        }
+    }
     // let the exit animation play, then drop the lock and quit
     Timer {
         id: unlockTimer
@@ -245,17 +253,26 @@ ShellRoot {
                         var ev = JSON.parse(s);
                         if (ev.status === "ready" || ev.status === "ready_waiting") {
                             lockState.fingerprintActive = true;
-                            lockState.fingerprintMatching = false;
+                            if (lockState.fingerprintState === "scanning") lockState.fingerprintState = "idle";
                         } else if (ev.status === "matched") {
-                            lockState.fingerprintMatching = false;
+                            fpStateTimer.stop();
+                            lockState.fingerprintState = "matched";
                             lockState.unlock();
                         } else if (ev.status === "no-match") {
-                            lockState.fingerprintMatching = false;
+                            lockState.fingerprintState = "error";
+                            fpStateTimer.interval = 1100;
+                            fpStateTimer.restart();
                             lockState.fail(I18n.tr("Touch ID failed. Try again or enter password."));
                         } else if (ev.status === "touch") {
-                            lockState.fingerprintMatching = true;
+                            lockState.fingerprintState = "scanning";
+                            fpStateTimer.interval = 2500;
+                            fpStateTimer.restart();
                         } else if (ev.status === "retry") {
-                            lockState.fingerprintMatching = false;
+                            lockState.fingerprintState = "error";
+                            fpStateTimer.interval = 1100;
+                            fpStateTimer.restart();
+                            lockState.fails++;
+                            msgTimer.restart();
                             if (ev.reason === "verify-finger-not-centered") {
                                 lockState.message = I18n.tr("Fingerprint not centered. Try again.");
                             } else if (ev.reason === "verify-swipe-too-short") {
@@ -264,7 +281,9 @@ ShellRoot {
                                 lockState.message = I18n.tr("Try again.");
                             }
                         } else if (ev.status === "unavailable") {
+                            fpStateTimer.stop();
                             lockState.fingerprintActive = false;
+                            lockState.fingerprintState = "idle";
                         }
                     } catch (e) {}
                 }
