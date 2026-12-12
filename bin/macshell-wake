@@ -8,8 +8,20 @@ set -u
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 DIM_FLAG="${RUNTIME_DIR}/macshell-dimmed"
 
+# Use logind's evdev LidClosed (0ms lag vs 500ms ACPI _LID report interval); fall back to procfs.
+lid_is_closed() {
+    local prop
+    prop=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager LidClosed 2>/dev/null) && {
+        case "${prop}" in
+            *true*) return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+    grep -qi "closed" /proc/acpi/button/lid/*/state 2>/dev/null
+}
+
 # 0. Unless triggered by an explicit lid-open switch event, never light up displays while the lid is closed
-if [ "${1:-}" != "lid-open" ] && grep -qi "closed" /proc/acpi/button/lid/*/state 2>/dev/null; then
+if [ "${1:-}" != "lid-open" ] && lid_is_closed; then
     hyprctl dispatch dpms off >/dev/null 2>&1 || true
     exit 0
 fi
@@ -31,7 +43,7 @@ fi
 (
     for delay in 0.8 1.4; do
         sleep "${delay}"
-        if grep -qi "closed" /proc/acpi/button/lid/*/state 2>/dev/null; then
+        if lid_is_closed; then
             exit 0
         fi
         if hyprctl -j monitors 2>/dev/null | jq -e '.[] | select(.dpmsStatus == false)' >/dev/null 2>&1; then

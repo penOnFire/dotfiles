@@ -12,8 +12,8 @@ LOCK_FD_FILE="${RUNTIME_DIR}/macshell-sleep.lock"
 exec 9>"${LOCK_FD_FILE}"
 flock -n 9 || exit 0
 
-# 1. Lock MacLock synchronously across all displays
-sh "${HOME}/.config/quickshell/MacLock/lock-via-ipc.sh" >/dev/null 2>&1 || true
+# 1. Lock MacLock synchronously across all displays (close FD 9 so MacLock can't inherit sleep lock)
+sh "${HOME}/.config/quickshell/MacLock/lock-via-ipc.sh" >/dev/null 2>&1 9>&- || true
 
 # 2. Wait briefly (up to 500ms) for MacLock to report busy (surfaces active)
 for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -25,8 +25,8 @@ done
 # 3. Blank all displays (eDP + HDMI/DP) immediately so the panel turns off right away
 hyprctl dispatch dpms off >/dev/null 2>&1 || true
 
-# 4. If triggered by lid close and the lid was already reopened, cancel sleep cleanly
-if [ "${1:-}" = "lid" ] && grep -qi "open" /proc/acpi/button/lid/*/state 2>/dev/null; then
+# 4. If triggered by lid close and the lid was already reopened (evdev LidClosed=false), cancel sleep cleanly
+if [ "${1:-}" = "lid" ] && busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager LidClosed 2>/dev/null | grep -q "false"; then
     hyprctl dispatch dpms on >/dev/null 2>&1 || true
     exit 0
 fi
