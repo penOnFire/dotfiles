@@ -20,14 +20,13 @@ if [ -w /sys/power/mem_sleep ]; then
     echo s2idle > /sys/power/mem_sleep
 fi
 
-echo "[2/5] Configuring logind lid-close sleep even when docked via HDMI (/etc/systemd/logind.conf.d/fast-sleep.conf)..."
+echo "[2/5] Handing lid-close sleep to Hyprland (~/.local/bin/macshell-sleep) cleanly (/etc/systemd/logind.conf.d/fast-sleep.conf)..."
 mkdir -p /etc/systemd/logind.conf.d
 cat << 'EOF' > /etc/systemd/logind.conf.d/fast-sleep.conf
 [Login]
-HandleLidSwitch=suspend
-HandleLidSwitchExternalPower=suspend
-HandleLidSwitchDocked=suspend
-LidSwitchIgnoreInhibited=yes
+HandleLidSwitch=ignore
+HandleLidSwitchExternalPower=ignore
+HandleLidSwitchDocked=ignore
 InhibitDelayMaxSec=2
 HoldoffTimeoutSec=5s
 EOF
