@@ -583,18 +583,23 @@ uint32_t ft9366_engine_accept(const uint8_t *img,int sw,int sh,uint8_t purpose){
 void ft9366_engine_enroll_begin(void){
   set_gs(g_teb);
   g_have_record=0; g_rec_tsize=0;
+  /* Always discard any prior active enrollment and zero ctx->enroll_count (offset 0x1e),
+   * which DiscardEnrollment in ftWbioEngineAdapter.dll forgets to reset. */
+  u64 (MS *Discard)(void*)=*(void**)((u8*)g_iface+32+18*8);
   u64 (MS *Create)(void*)=*(void**)((u8*)g_iface+32+12*8);
+  if(Discard) Discard(pipeline);
+  u8 *ctx=*(u8**)(pipeline+0x38);
+  if(ctx) ctx[0x1e]=0;
   Create(pipeline);
 }
 
 int ft9366_engine_enroll_update(void){
   set_gs(g_teb);
   u64 (MS *Update)(void*,void*)=*(void**)((u8*)g_iface+32+13*8);
-  u64 (MS *Status)(void*,void*)=*(void**)((u8*)g_iface+32+14*8);
   u32 urej=0; u64 uhr=Update(pipeline,&urej);
   if((u32)uhr==0x80098008 || urej) return 2;   /* frame rejected (dup/low quality) */
-  u32 srej=0; u64 shr=Status(pipeline,&srej);
-  return (u32)shr==0 ? 0 : 1;                    /* 0 complete, 1 need more */
+  /* Update returns S_OK (0) on completion; GetEnrollmentStatus never returns 0 in this DLL */
+  return (u32)uhr==0 ? 0 : 1;                  /* 0 complete, 1 need more */
 }
 
 static void fill_identity(u8 *id){ memset(id,0,76); *(u32*)id=3; for(int i=0;i<16;i++) id[8+i]=0xA0+i; }
@@ -602,9 +607,15 @@ static void fill_identity(u8 *id){ memset(id,0,76); *(u32*)id=3; for(int i=0;i<1
 int ft9366_engine_enroll_commit(uint8_t **out,size_t *outlen){
   set_gs(g_teb);
   u8 id[76]; fill_identity(id);
+  u8 dup_id[76]; memset(dup_id,0,sizeof dup_id);
+  u8 dup_sub=0, is_dup=0;
   g_have_record=0;
-  u64 (MS *Commit)(void*,void*,u8)=*(void**)((u8*)g_iface+32+17*8);
-  if((u32)Commit(pipeline,id,1)!=0 || !g_have_record) return -1;
+  /* CheckForDuplicate (slot 16) exports the enrolled template into the DLL's
+   * internal buffer that CommitEnrollment (slot 17) passes to st_AddRecord. */
+  u64 (MS *CheckDup)(void*,void*,u8*,u8*)=*(void**)((u8*)g_iface+32+16*8);
+  if(CheckDup && (u32)CheckDup(pipeline,dup_id,&dup_sub,&is_dup)!=0) return -3;
+  u64 (MS *Commit)(void*,void*,u8,void*,u64)=*(void**)((u8*)g_iface+32+17*8);
+  if((u32)Commit(pipeline,id,1,0,0)!=0 || !g_have_record) return -1;
   *out=malloc(g_rec_tsize); if(!*out) return -2;
   memcpy(*out, g_rec_template, g_rec_tsize); *outlen=g_rec_tsize;
   return 0;
