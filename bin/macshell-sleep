@@ -4,6 +4,7 @@
 # off both eDP and HDMI/DP displays via DPMS, and suspend without racing logind.
 # ==============================================================================
 set -u
+exec </dev/null
 
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
 LOCK_FD_FILE="${RUNTIME_DIR}/macshell-sleep.lock"
@@ -11,9 +12,8 @@ LOCK_FD_FILE="${RUNTIME_DIR}/macshell-sleep.lock"
 exec 9>"${LOCK_FD_FILE}"
 flock -n 9 || exit 0
 
-# 1. Lock MacLock synchronously across all displays and notify logind sessions
+# 1. Lock MacLock synchronously across all displays
 sh "${HOME}/.config/quickshell/MacLock/lock-via-ipc.sh" >/dev/null 2>&1 || true
-loginctl lock-sessions >/dev/null 2>&1 || true
 
 # 2. Wait briefly (up to 500ms) for MacLock to report busy (surfaces active)
 for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -25,18 +25,11 @@ done
 # 3. Blank all displays (eDP + HDMI/DP) immediately so the panel turns off right away
 hyprctl dispatch dpms off >/dev/null 2>&1 || true
 
-# 4. On lid-close, let systemd-logind own the suspend whenever its active policy is already "suspend" (no double-suspend race)
-if [ "${1:-}" = "lid" ]; then
-    docked=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager Docked 2>/dev/null || true)
-    prop="HandleLidSwitch"
-    case "${docked}" in
-        *true*) prop="HandleLidSwitchDocked" ;;
-    esac
-    policy=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager "${prop}" 2>/dev/null || true)
-    case "${policy}" in
-        *'"suspend"'*) exit 0 ;;
-    esac
+# 4. If triggered by lid close and the lid was already reopened, cancel sleep cleanly
+if [ "${1:-}" = "lid" ] && grep -qi "open" /proc/acpi/button/lid/*/state 2>/dev/null; then
+    hyprctl dispatch dpms on >/dev/null 2>&1 || true
+    exit 0
 fi
 
-# 6. Suspend cleanly (honoring delay inhibitors first; force -i only if an app holds a block inhibitor)
-systemctl suspend 2>/dev/null || exec systemctl suspend -i
+# 5. Suspend cleanly (honoring delay inhibitors first; force -i only if an app holds a block inhibitor)
+systemctl --no-ask-password suspend 2>/dev/null || exec systemctl --no-ask-password suspend -i
