@@ -687,6 +687,7 @@ Scope {
             { id: "focus",      sec: 4, name: "Focus",           wg: "moon",       c1: "#7D7AFF", c2: "#5856D6", keys: "do not disturb keep awake sleep" },
             // 5 · Security & Accounts
             { id: "lockscreen", sec: 5, name: "Lock Screen",     wg: "lock",       c1: "#3A3A3C", c2: "#1C1C1E", keys: "lock password album lyrics media clock" },
+            { id: "touchid",    sec: 5, name: "Touch ID & Password", wg: "touchid", c1: "#FF375F", c2: "#D70015", keys: "touch id fingerprint biometric enroll scan sensor unlock password hello" },
             { id: "users",      sec: 5, name: "Users & Groups",  wg: "smile",      c1: "#3D9BFF", c2: "#0A6CFF", keys: "account user name picture avatar" },
             // 6 · Input
             { id: "keyboard",   sec: 6, name: "Keyboard",        wg: "keyboard",   c1: "#A7A7AD", c2: "#7C7C82", keys: "repeat rate delay layout typing" },
@@ -909,6 +910,16 @@ Scope {
                         }
                     }
                 }
+            }
+
+            // Touch ID & Password modal sheet (PAM password gate + guided enrollment + live verify)
+            TouchIdWizard {
+                id: touchIdWizard
+                z: 995
+                t: pal
+                bar: root.bar
+                settingsOpen: prefsWindow.visible
+                cornerRadius: frame.radius
             }
 
             // opaque page area: from the sidebar's right edge to the window edge (rounded on the right only)
@@ -1458,7 +1469,7 @@ Scope {
                         general: paneGeneral, appearance: paneAppearance, controlcenter: paneCC, dock: paneDesktopDock,
                         displays: paneDisplays, menubar: paneMenuBar, wallpaper: paneWallpaper,
                         notifications: paneNotif, sound: paneSound, focus: paneFocus,
-                        widgets: paneWidgets, lockscreen: paneLock, users: paneUsers, keyboard: paneKeyboard, mouse: paneMouse, trackpad: paneTrackpad,
+                        widgets: paneWidgets, lockscreen: paneLock, touchid: paneTouchId, users: paneUsers, keyboard: paneKeyboard, mouse: paneMouse, trackpad: paneTrackpad,
                         apps: paneApps, about: paneAbout
                     })[prefsWindow.panes[prefsWindow.cur].id]
                     onLoaded: fadeIn.restart()
@@ -3350,10 +3361,10 @@ Scope {
                     t: pal
                     SRow {
                         t: pal; title: I18n.tr("Use Touch ID to Unlock")
-                        subtitle: I18n.tr("FocalTech Biometric Sensor (2808:c6d5)")
+                        subtitle: I18n.tr("Enroll, test, and manage fingerprints in Touch ID & Password")
                         SButton {
-                            t: pal; text: I18n.tr("Enroll Finger…")
-                            onClicked: Quickshell.execDetached(["kitty", "-e", "sh", "-c", "fprintd-enroll 2>/dev/null || (echo 'fprintd is not installed or configured yet. Run ~/dotfiles/bin/setup-fingerprint.sh first.'; read -p 'Press Enter...')"])
+                            t: pal; text: I18n.tr("Manage Touch ID…")
+                            onClicked: root.openPrefs("touchid")
                         }
                     }
                 }
@@ -3488,6 +3499,15 @@ Scope {
                     }
                     SButton { t: pal; text: I18n.tr("Lock Screen Now"); onClicked: { prefsWindow.visible = false; Quickshell.execDetached(["sh", Quickshell.env("HOME") + "/.config/quickshell/MacLock/lock-via-ipc.sh"]); } }
                 }
+            }
+        }
+
+        // ── Touch ID & Password ──
+        Component {
+            id: paneTouchId
+            TouchIdPane {
+                t: pal
+                wizard: touchIdWizard
             }
         }
 
