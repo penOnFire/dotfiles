@@ -312,6 +312,7 @@ ShellRoot {
     MacWidgets { id: macWidgets; hub: sharedHub }
     ClockApp { id: clockApp; hub: sharedHub }
     AboutApp { id: aboutApp; hub: sharedHub }
+    BatteryAlert { id: batteryAlert; hub: sharedHub }
 
     Component.onCompleted: {
         sharedHub.bar = macBar;
@@ -362,5 +363,12 @@ ShellRoot {
     IpcHandler {
         target: "glass"
         function captures(on: bool): void { macDock.windowCapture = on; }
+    }
+    // qs -c MacShell ipc call battery status | test 20|10|5 | cancel
+    IpcHandler {
+        target: "battery"
+        function status(): string { return batteryAlert.statusJson(); }
+        function test(level: int): void { batteryAlert.triggerTest(level); }
+        function cancel(): void { batteryAlert.cancelCountdown(); }
     }
 }
