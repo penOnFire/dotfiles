@@ -151,7 +151,7 @@ ShellRoot {
             idleTimer.restart();
         }
         function submit() {
-            if (busy || unlocking || pass.length === 0) return;
+            if (busy || unlocking || fingerprintState === "matched" || pass.length === 0) return;
             busy = true;
             message = "";
             if (!pam.start()) { busy = false; fail("Couldn't start authentication"); }
@@ -163,6 +163,8 @@ ShellRoot {
             msgTimer.restart();
         }
         function unlock() {
+            if (unlocking) return;
+            fpUnlockTimer.stop();
             unlocking = true;
             sound("unlock");
             unlockTimer.start();
@@ -195,6 +197,12 @@ ShellRoot {
                 lockState.fingerprintState = "idle";
         }
     }
+    // Hold green Touch ID confirmation visible before fading out so user sees when to lift.
+    Timer {
+        id: fpUnlockTimer
+        interval: 280
+        onTriggered: lockState.unlock()
+    }
     // let the exit animation play, then drop the lock and quit
     Timer {
         id: unlockTimer
@@ -214,7 +222,7 @@ ShellRoot {
         interval: 150
         onTriggered: {
             if (!root.preview) {
-                Quickshell.execDetached(["sh", "-c", "sleep 0.3; qs -c MacLock ipc call lockscreen state >/dev/null 2>&1 || exec env MACLOCK_DAEMON=1 qs -n -c MacLock >/dev/null 2>&1"]);
+                Quickshell.execDetached(["sh", "-c", "sleep 0.3; qs -c MacLock ipc call lockscreen state >/dev/null 2>&1 || exec env MACLOCK_DAEMON=1 qs -n -c MacLock </dev/null >/dev/null 2>&1 8>&- 9>&-"]);
             }
             Qt.quit();
         }
@@ -251,13 +259,14 @@ ShellRoot {
                     if (!s) continue;
                     try {
                         var ev = JSON.parse(s);
+                        if (lockState.unlocking || fpUnlockTimer.running) continue;
                         if (ev.status === "ready" || ev.status === "ready_waiting") {
                             lockState.fingerprintActive = true;
                             if (lockState.fingerprintState === "scanning") lockState.fingerprintState = "idle";
                         } else if (ev.status === "matched") {
                             fpStateTimer.stop();
                             lockState.fingerprintState = "matched";
-                            lockState.unlock();
+                            fpUnlockTimer.restart();
                         } else if (ev.status === "no-match") {
                             lockState.fingerprintState = "error";
                             fpStateTimer.interval = 1100;
@@ -267,6 +276,11 @@ ShellRoot {
                             lockState.fingerprintState = "scanning";
                             fpStateTimer.interval = 2500;
                             fpStateTimer.restart();
+                        } else if (ev.status === "lift") {
+                            if (lockState.fingerprintState === "scanning") {
+                                fpStateTimer.stop();
+                                lockState.fingerprintState = "idle";
+                            }
                         } else if (ev.status === "retry") {
                             lockState.fingerprintState = "error";
                             fpStateTimer.interval = 1100;

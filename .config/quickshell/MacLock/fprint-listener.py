@@ -160,8 +160,7 @@ def on_properties_changed(interface, changed, invalidated):
     if "finger-present" in changed:
         present = bool(changed["finger-present"])
         log(f"finger-present: {present}")
-        if present:
-            emit("touch")
+        emit("touch" if present else "lift")
 
 def main():
     global loop, bus, device, claimed

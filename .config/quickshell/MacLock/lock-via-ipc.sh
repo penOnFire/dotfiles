@@ -44,7 +44,8 @@ case "$state" in
 esac
 
 # No live IPC endpoint: create a new single instance, wait for it, then request the lock.
-MACLOCK_DAEMON=1 qs -n -c MacLock >/dev/null 2>&1 &
+# Close lock FDs 8/9 so the persistent daemon never inherits maclock-ipc.lock or macshell-sleep.lock.
+MACLOCK_DAEMON=1 qs -n -c MacLock </dev/null >/dev/null 2>&1 8>&- 9>&- &
 daemon_pid=$!
 tries=0
 while [ "$tries" -lt 60 ]; do

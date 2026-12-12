@@ -62,6 +62,7 @@ struct _FpiDeviceFocaltechC6d5
   gboolean verifying;
   gboolean engine_ready;
   gboolean finger_present;
+  gboolean need_lift;
 };
 
 G_DEFINE_TYPE (FpiDeviceFocaltechC6d5,
@@ -193,7 +194,11 @@ read_image_cb (FpiUsbTransfer *transfer,
     }
 
   memcpy (self->raw_image, transfer->buffer + FT_FRAME_HDR, FT_RAW_IMAGE_SIZE);
-  fpi_ssm_next_state (ssm);
+  /* Verify reports immediately while finger is down; enroll still waits for lift. */
+  if (self->verifying)
+    fpi_ssm_mark_completed (ssm);
+  else
+    fpi_ssm_next_state (ssm);
 }
 
 static void
@@ -397,6 +402,11 @@ scan_run_state (FpiSsm   *ssm,
     case SCAN_WAIT_CHECK:
       if (response_has_status (self, FT_STATUS_PRESENT))
         {
+          if (self->need_lift)
+            {
+              fpi_ssm_jump_to_state (ssm, SCAN_WAIT_DELAY);
+              break;
+            }
           if (!self->finger_present)
             fpi_device_report_finger_status_changes (device,
                                                       FP_FINGER_STATUS_PRESENT,
@@ -406,6 +416,14 @@ scan_run_state (FpiSsm   *ssm,
         }
       else if (self->response_len >= 1)
         {
+          self->need_lift = FALSE;
+          if (self->finger_present)
+            {
+              self->finger_present = FALSE;
+              fpi_device_report_finger_status_changes (device,
+                                                        FP_FINGER_STATUS_NEEDED,
+                                                        FP_FINGER_STATUS_PRESENT);
+            }
           fpi_ssm_jump_to_state (ssm, SCAN_WAIT_DELAY);
         }
       else
@@ -480,6 +498,8 @@ scan_complete (FpiSsm   *ssm,
   self->ssm = NULL;
   if (error)
     {
+      self->finger_present = FALSE;
+      self->need_lift = FALSE;
       g_clear_object (&self->print);
       if (self->verifying)
         fpi_device_verify_complete (device, error);
@@ -515,6 +535,8 @@ scan_complete (FpiSsm   *ssm,
     {
       gboolean match = ft9366_engine_verify (self->verify_template,
                                                self->verify_template_len);
+      self->need_lift = TRUE;
+      self->finger_present = FALSE;
       g_clear_object (&self->print);
       fpi_device_verify_report (device,
                                 match ? FPI_MATCH_SUCCESS : FPI_MATCH_FAIL,
@@ -613,6 +635,8 @@ focaltech_c6d5_open (FpDevice *device)
       return;
     }
 
+  self->finger_present = FALSE;
+  self->need_lift = FALSE;
   self->engine_ready = TRUE;
   fpi_device_open_complete (device, NULL);
 }
@@ -623,6 +647,8 @@ focaltech_c6d5_close (FpDevice *device)
   FpiDeviceFocaltechC6d5 *self = FPI_DEVICE_FOCALTECH_C6D5 (device);
   GError *error = NULL;
 
+  self->finger_present = FALSE;
+  self->need_lift = FALSE;
   g_clear_object (&self->print);
   g_clear_pointer (&self->verify_template, g_free);
   g_usb_device_release_interface (fpi_device_get_usb_device (device),
@@ -669,6 +695,8 @@ focaltech_c6d5_enroll (FpDevice *device)
     }
 
   self->verifying = FALSE;
+  self->finger_present = FALSE;
+  self->need_lift = FALSE;
   self->enroll_done = 0;
   g_clear_object (&self->print);
   fpi_device_get_enroll_data (device, &print);
@@ -709,6 +737,8 @@ focaltech_c6d5_verify (FpDevice *device)
       return;
     }
 
+  /* Keep need_lift across back-to-back verify calls so a held finger won't loop re-scans. */
+  self->finger_present = FALSE;
   self->verifying = TRUE;
   start_scan (device);
 }

@@ -1696,9 +1696,10 @@ Item {
                 border.width: 1.5
                 border.color: ls.st.fingerprintState === "matched" ? "#30D158"
                             : (ls.st.fingerprintState === "error" ? "#FF453A" : "#0A84FF")
-                opacity: ls.st.fingerprintState !== "idle" ? 0.65 : 0
-                Behavior on border.color { ColorAnimation { duration: 150 } }
-                Behavior on opacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                opacity: ls.st.fingerprintState === "matched" ? 0.85
+                       : (ls.st.fingerprintState !== "idle" ? 0.65 : 0)
+                Behavior on border.color { ColorAnimation { duration: 100 } }
+                Behavior on opacity { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
             }
             // hover / press: contour glow along the pill, brighter while held
             MouseArea {
@@ -1729,7 +1730,7 @@ Item {
                     color: ls.st.fingerprintState === "matched" ? "#30D158"
                          : (ls.st.fingerprintState === "error" ? "#FF453A"
                             : (ls.st.fingerprintState === "scanning" ? "#0A84FF" : Qt.rgba(1, 1, 1, 0.65)))
-                    Behavior on color { ColorAnimation { duration: 150 } }
+                    Behavior on color { ColorAnimation { duration: 100 } }
                     anchors.verticalCenter: parent.verticalCenter
                     scale: ls.st.fingerprintState === "matched" ? 1.20
                          : (ls.st.fingerprintState === "scanning" ? 1.15
@@ -1895,7 +1896,7 @@ Item {
         ls.st.focusScreen(ls.screenName);
         ls.st.poke();
         if (event.key === Qt.Key_CapsLock) capsSoon.restart();
-        if (ls.st.busy || ls.st.unlocking) { event.accepted = true; return; }
+        if (ls.st.busy || ls.st.unlocking || ls.st.fingerprintState === "matched") { event.accepted = true; return; }
         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             ls.enterHeld = true;
             if (event.isAutoRepeat) { event.accepted = true; return; }   // holding Enter keeps the squish, submits once
